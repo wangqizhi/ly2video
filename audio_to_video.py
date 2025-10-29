@@ -667,10 +667,11 @@ def collect_audio_files(path: Path) -> List[Path]:
             raise SystemExit(f"不支持的音频格式: {path.suffix}")
         return [path]
     elif path.is_dir():
-        audio_files = []
-        for ext in SUPPORTED_AUDIO_EXTENSIONS:
-            audio_files.extend(path.glob(f"*{ext}"))
-            audio_files.extend(path.glob(f"*{ext.upper()}"))
+        # Collect all files and filter by extension (case-insensitive)
+        audio_files = [
+            f for f in path.iterdir()
+            if f.is_file() and f.suffix.lower() in SUPPORTED_AUDIO_EXTENSIONS
+        ]
         if not audio_files:
             raise SystemExit(f"目录中未找到支持的音频文件: {path}")
         return sorted(audio_files)
@@ -760,7 +761,7 @@ def main() -> None:
         print(f"批量处理模式: 共 {len(audio_files)} 个音频文件")
         success_count = 0
         fail_count = 0
-        
+
         for idx, audio_path in enumerate(audio_files, 1):
             print(f"\n[{idx}/{len(audio_files)}] 处理: {audio_path.name}")
             success = process_single_file(
