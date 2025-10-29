@@ -1,0 +1,10 @@
+# 基础依赖
+numpy==2.1.2
+
+# Demucs 依赖（包含必须的 torch/torchaudio）
+torch==2.4.1
+torchaudio==2.4.1
+demucs==4.0.1
+
+# 歌词对齐
+aeneas==1.7.3.0
