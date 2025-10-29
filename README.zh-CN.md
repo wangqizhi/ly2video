@@ -11,6 +11,7 @@
 - **AI 优化**（可选）：使用 Moonshot API 根据原版歌词修正识别结果
 - **视频裁切**：支持 `--start` 和 `--end` 参数裁剪音频片段
 - **淡入淡出**：可自定义视频和音频的淡入淡出时长
+- **批量处理**：支持一次处理多个音频文件或整个目录
 - 自动输出 ASS 字幕和 MP4 视频
 - 生成可编辑的时间轴文件，配合 `--uply` 可重复渲染
 
@@ -57,6 +58,19 @@ python audio_to_video.py song.mp3 --lyrics lyrics.txt --type m
 
 # 4. 强制重新执行全部步骤（忽略缓存）
 python audio_to_video.py song.mp3 --force
+```
+
+### 批量处理
+
+```bash
+# 13. 批量处理目录中的所有音频文件
+python audio_to_video.py /path/to/audio/directory/
+
+# 14. 批量处理目录中的所有音频文件，使用相同的歌词文件
+python audio_to_video.py /path/to/audio/directory/ --lyrics lyrics.txt
+
+# 15. 批量处理并自定义视频参数
+python audio_to_video.py /path/to/audio/directory/ --size 16:9 --start-delay 1.0
 ```
 
 ### 视频裁切与特效
@@ -132,7 +146,7 @@ python audio_to_video.py song.mp3 --verbose
 
 ```
 positional arguments:
-  audio_file            音频文件路径
+  audio_file            音频文件路径或包含音频文件的目录路径
 
 optional arguments:
   --lyrics, -ly         原版歌词文本文件路径（可选）
@@ -145,6 +159,7 @@ optional arguments:
   --force, -f           忽略缓存并重新生成全部数据
   --uply                使用已编辑的时间轴文件重新渲染视频
   --verbose, -v         输出详细处理步骤
+  --batch, -b           批量处理模式，当输入为目录时自动启用
 ```
 
 ## 架构概述

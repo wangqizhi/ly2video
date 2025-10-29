@@ -17,6 +17,10 @@ from typing import Dict, List, Optional
 import demucs  # type: ignore  # noqa: F401  # 仅用于确保依赖已安装
 
 
+# 支持的音频文件扩展名
+SUPPORTED_AUDIO_EXTENSIONS = {'.mp3', '.wav', '.flac', '.m4a', '.ogg', '.aac', '.wma'}
+
+
 class PipelineError(RuntimeError):
     """统一的流程错误类型。"""
 
@@ -656,12 +660,66 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         return output
 
 
+def collect_audio_files(path: Path) -> List[Path]:
+    """收集音频文件。如果是目录，返回目录中所有支持的音频文件；如果是文件，返回单个文件。"""
+    if path.is_file():
+        if path.suffix.lower() not in SUPPORTED_AUDIO_EXTENSIONS:
+            raise SystemExit(f"不支持的音频格式: {path.suffix}")
+        return [path]
+    elif path.is_dir():
+        # Collect all files and filter by extension (case-insensitive)
+        audio_files = [
+            f for f in path.iterdir()
+            if f.is_file() and f.suffix.lower() in SUPPORTED_AUDIO_EXTENSIONS
+        ]
+        if not audio_files:
+            raise SystemExit(f"目录中未找到支持的音频文件: {path}")
+        return sorted(audio_files)
+    else:
+        raise SystemExit(f"路径不存在: {path}")
+
+
+def process_single_file(
+    audio_path: Path,
+    lyrics_path: Optional[Path],
+    lyric_mode: str,
+    size: str,
+    start_time: Optional[str],
+    end_time: Optional[str],
+    start_delay: float,
+    end_delay: float,
+    force: bool,
+    use_timeline: bool,
+    verbose: bool,
+) -> bool:
+    """处理单个音频文件，返回是否成功。"""
+    pipeline = LyricVideoPipeline(
+        audio_path,
+        lyrics_path,
+        lyric_mode,
+        size,
+        start_time,
+        end_time,
+        start_delay,
+        end_delay,
+        force,
+        use_timeline,
+        verbose,
+    )
+    try:
+        pipeline.run()
+        return True
+    except PipelineError as exc:
+        print(f"处理失败 ({audio_path.name}): {exc}")
+        return False
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="音频歌词视频生成器 (Demucs + Whisper)")
-    parser.add_argument("audio_file", help="音频文件路径")
+    parser.add_argument("audio_file", help="音频文件路径或包含音频文件的目录路径")
     parser.add_argument("--lyrics", "-ly", help="原版歌词文本文件路径")
     parser.add_argument("--type", "-t", choices=["ai", "m"], help="歌词处理模式，默认 ai (当提供 --lyrics 时)")
-    parser.add_argument("--size", "-s", default="9:16", help="视频宽高比，默认 16:9")
+    parser.add_argument("--size", "-s", default="9:16", help="视频宽高比，默认 9:16")
     parser.add_argument("--start", help="裁切起始时间，格式 HH:MM:SS 或 MM:SS")
     parser.add_argument("--end", help="裁切结束时间，格式 HH:MM:SS 或 MM:SS")
     parser.add_argument("--start-delay", type=float, default=0.5, help="淡入时长（秒），默认 0.5")
@@ -669,12 +727,17 @@ def main() -> None:
     parser.add_argument("--force", "-f", action="store_true", help="忽略缓存并重新生成全部数据")
     parser.add_argument("--uply", action="store_true", help="使用已编辑的时间轴文件重新渲染视频")
     parser.add_argument("--verbose", "-v", action="store_true", help="输出详细处理步骤")
+    parser.add_argument("--batch", "-b", action="store_true", help="批量处理模式，当输入为目录时自动启用")
 
     args = parser.parse_args()
 
-    audio_path = Path(args.audio_file).expanduser().resolve()
-    if not audio_path.exists():
-        raise SystemExit(f"找不到音频文件: {audio_path}")
+    input_path = Path(args.audio_file).expanduser().resolve()
+    if not input_path.exists():
+        raise SystemExit(f"找不到路径: {input_path}")
+
+    # 收集要处理的音频文件
+    audio_files = collect_audio_files(input_path)
+    is_batch = len(audio_files) > 1 or args.batch
 
     lyrics_path: Optional[Path] = None
     lyric_mode = args.type or "ai"
@@ -683,6 +746,8 @@ def main() -> None:
         lyrics_path = Path(args.lyrics).expanduser().resolve()
         if not lyrics_path.exists():
             raise SystemExit(f"找不到歌词文件: {lyrics_path}")
+        if is_batch:
+            print("警告: 批量处理模式下，所有音频文件将使用相同的歌词文件")
     else:
         if args.type is not None:
             raise SystemExit("--type 仅在提供 --lyrics 时使用")
@@ -691,24 +756,52 @@ def main() -> None:
     ensure_command_available("ffprobe")
     ensure_command_available("whisper")
 
-    pipeline = LyricVideoPipeline(
-        audio_path,
-        lyrics_path,
-        lyric_mode,
-        args.size,
-        args.start,
-        args.end,
-        args.start_delay,
-        args.end_delay,
-        args.force,
-        args.uply,
-        args.verbose,
-    )
-    try:
-        pipeline.run()
-    except PipelineError as exc:
-        print(f"处理失败: {exc}")
-        raise SystemExit(1)
+    # 批量处理或单文件处理
+    if is_batch:
+        print(f"批量处理模式: 共 {len(audio_files)} 个音频文件")
+        success_count = 0
+        fail_count = 0
+
+        for idx, audio_path in enumerate(audio_files, 1):
+            print(f"\n[{idx}/{len(audio_files)}] 处理: {audio_path.name}")
+            success = process_single_file(
+                audio_path,
+                lyrics_path,
+                lyric_mode,
+                args.size,
+                args.start,
+                args.end,
+                args.start_delay,
+                args.end_delay,
+                args.force,
+                args.uply,
+                args.verbose,
+            )
+            if success:
+                success_count += 1
+            else:
+                fail_count += 1
+        
+        print(f"\n批量处理完成: 成功 {success_count} 个，失败 {fail_count} 个")
+        if fail_count > 0:
+            raise SystemExit(1)
+    else:
+        # 单文件处理
+        success = process_single_file(
+            audio_files[0],
+            lyrics_path,
+            lyric_mode,
+            args.size,
+            args.start,
+            args.end,
+            args.start_delay,
+            args.end_delay,
+            args.force,
+            args.uply,
+            args.verbose,
+        )
+        if not success:
+            raise SystemExit(1)
 
 
 if __name__ == "__main__":
