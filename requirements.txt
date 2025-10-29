@@ -6,5 +6,9 @@ torch==2.4.1
 torchaudio==2.4.1
 demucs==4.0.1
 
-# AI 歌词修订
+# AI 歌词修订（可选）
 openai>=1.0.0
+
+# 注意：还需要系统安装 FFmpeg、FFprobe 和 Whisper
+# FFmpeg: sudo apt install ffmpeg  或  brew install ffmpeg
+# Whisper: pip install -U openai-whisper
