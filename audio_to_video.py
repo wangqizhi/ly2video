@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -147,6 +148,11 @@ class LyricVideoPipeline:
         audio_path: Path,
         lyrics_path: Optional[Path],
         lyric_mode: Optional[str],
+        size: str,
+        start_time: Optional[str],
+        end_time: Optional[str],
+        start_delay: float,
+        end_delay: float,
         force: bool,
         use_timeline: bool,
         verbose: bool,
@@ -154,6 +160,11 @@ class LyricVideoPipeline:
         self.audio_path = audio_path
         self.lyrics_path = lyrics_path
         self.lyric_mode = (lyric_mode or "ai").lower()
+        self.size = size
+        self.start_time = start_time
+        self.end_time = end_time
+        self.start_delay = start_delay
+        self.end_delay = end_delay
         self.force = force
         self.use_timeline = use_timeline
         self.verbose = verbose
@@ -234,6 +245,86 @@ class LyricVideoPipeline:
 
         return expected
 
+    def _parse_size(self, size_str: str) -> tuple[int, int]:
+        try:
+            w_ratio, h_ratio = map(int, size_str.split(':'))
+            width = 1280
+            height = int(width * h_ratio / w_ratio)
+            return width, height
+        except ValueError:
+            raise PipelineError(f"无效的尺寸格式: {size_str}")
+
+    def _probe_audio_duration(self) -> float:
+        candidates = [
+            [
+                "-select_streams",
+                "a:0",
+                "-show_entries",
+                "stream=duration",
+            ],
+            [
+                "-show_entries",
+                "format=duration",
+            ],
+        ]
+
+        for extra_args in candidates:
+            cmd = [
+                "ffprobe",
+                "-v",
+                "error",
+                *extra_args,
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(self.audio_path),
+            ]
+
+            result = subprocess.run(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                check=False,
+            )
+
+            if result.returncode != 0:
+                continue
+
+            value = result.stdout.strip()
+            if not value:
+                continue
+
+            try:
+                duration = float(value)
+            except ValueError:
+                continue
+
+            if math.isfinite(duration) and duration > 0.0:
+                return duration
+
+        raise PipelineError("无法获取音频时长，请检查音频文件是否损坏")
+
+    def _compute_clip_duration(self) -> float:
+        total_duration = self._probe_audio_duration()
+        start_seconds = parse_timecode(self.start_time) if self.start_time else 0.0
+
+        if start_seconds >= total_duration:
+            raise PipelineError("裁切起始时间超出音频总时长")
+
+        if self.end_time:
+            end_seconds = parse_timecode(self.end_time)
+            if end_seconds <= start_seconds:
+                raise PipelineError("裁切结束时间必须大于起始时间")
+            effective_end = min(end_seconds, total_duration)
+            clip_duration = effective_end - start_seconds
+        else:
+            clip_duration = total_duration - start_seconds
+
+        if clip_duration <= 0.0:
+            raise PipelineError("裁切后音频时长为 0，请检查开始/结束时间")
+
+        return clip_duration
+
     def transcribe_with_whisper(self, vocals: Path) -> List[Segment]:
         if not self.force and self.store.is_completed("transcription") and self.segments_path.exists():
             self.log("使用缓存识别结果")
@@ -304,10 +395,6 @@ class LyricVideoPipeline:
             self.log("歌词处理模式为手动，请手动调整时间轴文件")
             return segments
 
-        if not self.force and self.store.is_completed("ai_refine") and self.segments_path.exists():
-            self.log("使用缓存的大模型修订结果")
-            return self.read_segments_cache()
-
         try:
             from openai import OpenAI
         except ImportError as exc:  # pragma: no cover - 确保依赖存在
@@ -336,10 +423,13 @@ class LyricVideoPipeline:
             "role": "system",
             "content": (
                 "你负责修订机器转化的时间轴歌词为正确的时间轴歌词，如果有繁体转化成简体字，"
-                "仅仅输出时间轴歌词就可以，,机器转化歌词为"
+                "如果一句歌词超过6个字，根据句意用空格分割，切分不超过3份,"
+                "仅仅输出时间轴歌词就可以，机器转化歌词为"
                 f"{whisper_timeline} , 原版歌词是{original_text}"
             ),
         }
+        self.log('prompt:')
+        self.log(system_message["content"])
         user_message = {
             "role": "user",
             "content": "请输出修订后的时间轴歌词",
@@ -442,10 +532,13 @@ class LyricVideoPipeline:
         header = f"""[Script Info]
 Title: {self.audio_path.stem}
 ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,{font_name},48,&H00FFFFFF,&H000000FF,&H00111111,&H64000000,0,0,0,0,100,100,0,0,1,3,0,2,80,80,60,1
+Style: Default,{font_name},52,&H00FFFFFF,&H000000FF,&H00111111,&H64000000,0,0,0,0,100,100,0,0,1,3,0,5,80,80,60,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -467,20 +560,75 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         output = self.audio_path.parent / f"{self.audio_path.stem}_{timestamp}_output.mp4"
         ass_filter = f"ass={ass_path.as_posix()}"
 
+        width, height = self._parse_size(self.size)
+        clip_duration = self._compute_clip_duration()
+        start_seconds = parse_timecode(self.start_time) if self.start_time else 0.0
+        end_seconds = start_seconds + clip_duration
+
+        fade_in_duration = min(self.start_delay, clip_duration) if self.start_delay > 0 else 0.0
+        fade_out_duration = min(self.end_delay, clip_duration) if self.end_delay > 0 else 0.0
+
+        # 构建视频滤镜：字幕叠加 -> 裁切 -> 时间归零 -> 淡入淡出
+        video_filters: List[str] = [
+            ass_filter,
+            f"trim=start={start_seconds:.6f}:end={end_seconds:.6f}",
+            "setpts=PTS-STARTPTS",
+        ]
+
+        if fade_in_duration > 0:
+            video_filters.append(f"fade=t=in:st=0:d={fade_in_duration:.6f}")
+
+        if fade_out_duration > 0 and clip_duration > 0:
+            fade_out_start = max(clip_duration - fade_out_duration, 0.0)
+            video_filters.append(
+                f"fade=t=out:st={fade_out_start:.6f}:d={fade_out_duration:.6f}"
+            )
+
+        vf_string = ",".join(video_filters)
+
+        # 构建音频滤镜：裁切 -> 时间归零 -> 淡入淡出
+        audio_filters: List[str] = [
+            f"atrim=start={start_seconds:.6f}:end={end_seconds:.6f}",
+            "asetpts=PTS-STARTPTS",
+        ]
+
+        if fade_in_duration > 0:
+            audio_filters.append(f"afade=t=in:st=0:d={fade_in_duration:.6f}")
+
+        if fade_out_duration > 0 and clip_duration > 0:
+            fade_out_start = max(clip_duration - fade_out_duration, 0.0)
+            audio_filters.append(
+                f"afade=t=out:st={fade_out_start:.6f}:d={fade_out_duration:.6f}"
+            )
+
         cmd = [
             "ffmpeg",
+        ]
+
+        cmd.extend(["-i", str(self.audio_path)])
+
+        # 添加视频流（使用音频时长）
+        cmd.extend([
             "-f",
             "lavfi",
             "-i",
-            "color=c=black:s=1280x720:rate=30",
-            "-i",
-            str(self.audio_path),
+            f"color=c=black:s={width}x{height}:rate=30",
+        ])
+
+        cmd.extend([
             "-vf",
-            ass_filter,
+            vf_string,
             "-map",
-            "0:v:0",
+            "1:v:0",
             "-map",
-            "1:a:0",
+            "0:a:0",
+        ])
+
+        # 添加音频滤镜
+        if audio_filters:
+            cmd.extend(["-af", ",".join(audio_filters)])
+
+        cmd.extend([
             "-c:v",
             "libx264",
             "-preset",
@@ -496,7 +644,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             "+faststart",
             "-y",
             str(output),
-        ]
+        ])
 
         self.log("正在使用 FFmpeg 渲染视频...")
         try:
@@ -513,6 +661,11 @@ def main() -> None:
     parser.add_argument("audio_file", help="音频文件路径")
     parser.add_argument("--lyrics", "-ly", help="原版歌词文本文件路径")
     parser.add_argument("--type", "-t", choices=["ai", "m"], help="歌词处理模式，默认 ai (当提供 --lyrics 时)")
+    parser.add_argument("--size", "-s", default="9:16", help="视频宽高比，默认 16:9")
+    parser.add_argument("--start", help="裁切起始时间，格式 HH:MM:SS 或 MM:SS")
+    parser.add_argument("--end", help="裁切结束时间，格式 HH:MM:SS 或 MM:SS")
+    parser.add_argument("--start-delay", type=float, default=0.5, help="淡入时长（秒），默认 0.5")
+    parser.add_argument("--end-delay", type=float, default=0.5, help="淡出时长（秒），默认 0.5")
     parser.add_argument("--force", "-f", action="store_true", help="忽略缓存并重新生成全部数据")
     parser.add_argument("--uply", action="store_true", help="使用已编辑的时间轴文件重新渲染视频")
     parser.add_argument("--verbose", "-v", action="store_true", help="输出详细处理步骤")
@@ -535,9 +688,22 @@ def main() -> None:
             raise SystemExit("--type 仅在提供 --lyrics 时使用")
 
     ensure_command_available("ffmpeg")
+    ensure_command_available("ffprobe")
     ensure_command_available("whisper")
 
-    pipeline = LyricVideoPipeline(audio_path, lyrics_path, lyric_mode, args.force, args.uply, args.verbose)
+    pipeline = LyricVideoPipeline(
+        audio_path,
+        lyrics_path,
+        lyric_mode,
+        args.size,
+        args.start,
+        args.end,
+        args.start_delay,
+        args.end_delay,
+        args.force,
+        args.uply,
+        args.verbose,
+    )
     try:
         pipeline.run()
     except PipelineError as exc:
