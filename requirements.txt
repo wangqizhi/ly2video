@@ -6,5 +6,5 @@ torch==2.4.1
 torchaudio==2.4.1
 demucs==4.0.1
 
-# 歌词对齐
-aeneas==1.7.3.0
+# AI 歌词修订
+openai>=1.0.0

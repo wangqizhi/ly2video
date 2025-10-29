@@ -166,6 +166,7 @@ class LyricVideoPipeline:
         self.store = ProgressStore(self.progress_dir)
         self.segments_path = self.progress_dir / "segments.json"
         self.timeline_path = self.progress_dir / f"{audio_path.stem}.timeline"
+        self.config_path = audio_path.parent / ".ly2video-config"
 
     def log(self, message: str) -> None:
         if self.verbose:
@@ -299,7 +300,8 @@ class LyricVideoPipeline:
         if not self.lyrics_path:
             return segments
 
-        if self.lyric_mode != "ai":
+        if self.lyric_mode == "m":
+            self.log("歌词处理模式为手动，请手动调整时间轴文件")
             return segments
 
         if not self.force and self.store.is_completed("ai_refine") and self.segments_path.exists():
@@ -317,9 +319,17 @@ class LyricVideoPipeline:
             for seg in segments
         )
 
-        api_key = getpass("请输入 Moonshot API Key: ")
-        if not api_key:
-            raise PipelineError("未提供有效的 API Key")
+        if self.config_path.exists():
+            with self.config_path.open("r", encoding="utf-8") as f:
+                api_key = f.read().strip()
+            if not api_key:
+                raise PipelineError("配置文件中的 API Key 为空")
+        else:
+            api_key = getpass("请输入 Moonshot API Key: ")
+            if not api_key:
+                raise PipelineError("未提供有效的 API Key")
+            with self.config_path.open("w", encoding="utf-8") as f:
+                f.write(api_key)
 
         client = OpenAI(api_key=api_key, base_url="https://api.moonshot.cn/v1")
         system_message = {
@@ -502,7 +512,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="音频歌词视频生成器 (Demucs + Whisper)")
     parser.add_argument("audio_file", help="音频文件路径")
     parser.add_argument("--lyrics", "-ly", help="原版歌词文本文件路径")
-    parser.add_argument("--type", "-t", choices=["ai"], help="歌词处理模式，默认 ai")
+    parser.add_argument("--type", "-t", choices=["ai", "m"], help="歌词处理模式，默认 ai (当提供 --lyrics 时)")
     parser.add_argument("--force", "-f", action="store_true", help="忽略缓存并重新生成全部数据")
     parser.add_argument("--uply", action="store_true", help="使用已编辑的时间轴文件重新渲染视频")
     parser.add_argument("--verbose", "-v", action="store_true", help="输出详细处理步骤")
@@ -514,12 +524,9 @@ def main() -> None:
         raise SystemExit(f"找不到音频文件: {audio_path}")
 
     lyrics_path: Optional[Path] = None
-    type_provided = args.type is not None
     lyric_mode = args.type or "ai"
 
     if args.lyrics:
-        if not type_provided:
-            raise SystemExit("使用 --lyrics 时必须通过 --type 指定处理模式")
         lyrics_path = Path(args.lyrics).expanduser().resolve()
         if not lyrics_path.exists():
             raise SystemExit(f"找不到歌词文件: {lyrics_path}")
